@@ -42,8 +42,8 @@ RUN set -eux; \
     node --version; npm --version
 
 # Mount point for the launcher's per-project cache volume. World-writable so
-# whatever UID the launcher maps in can write (podman copies these perms into
-# a new volume).
+# whatever UID the launcher maps in can write (podman and docker copy these
+# perms into a new, empty volume on first mount).
 RUN mkdir -m 1777 /cache
 
 # Claude Code goes last so a refresh only rebuilds this layer.
@@ -53,5 +53,28 @@ RUN : "$CACHEBUST" \
     && npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" \
     && npm cache clean --force
 
-# The launcher supplies user (--userns=keep-id), HOME, workdir and mounts.
+# Give the host user's uid/gid a passwd/group entry with the host's names, so
+# `id`, `ls -l` and prompts look right in the container. A uid/gid or name that
+# Debian already uses (e.g. macOS gid 20 = Debian "dialout", macOS group
+# "staff" = Debian gid 50) is renamed out of the way. The launcher passes these;
+# leaving them empty (or uid 0) skips this step.
+ARG HOST_USER= HOST_UID= HOST_GROUP= HOST_GID= HOST_HOME=
+RUN set -eu; \
+    [ -n "$HOST_UID" ] && [ "$HOST_UID" != 0 ] || exit 0; \
+    g=$(getent group "$HOST_GID" | cut -d: -f1 || true); \
+    if [ "$g" != "$HOST_GROUP" ]; then \
+      if getent group "$HOST_GROUP" >/dev/null; then groupmod -n "$HOST_GROUP-debian" "$HOST_GROUP"; fi; \
+      if [ -n "$g" ]; then groupmod -n "$HOST_GROUP" "$g"; else groupadd -g "$HOST_GID" "$HOST_GROUP"; fi; \
+    fi; \
+    u=$(getent passwd "$HOST_UID" | cut -d: -f1 || true); \
+    if [ -n "$u" ] && [ "$u" != "$HOST_USER" ]; then userdel "$u"; fi; \
+    if getent passwd "$HOST_USER" >/dev/null && [ "$u" != "$HOST_USER" ]; then usermod -l "$HOST_USER-debian" "$HOST_USER"; fi; \
+    if [ "$u" != "$HOST_USER" ]; then \
+      useradd -M -N -u "$HOST_UID" -g "$HOST_GID" -d "$HOST_HOME" -s /bin/bash "$HOST_USER"; \
+    fi; \
+    id "$HOST_USER"
+
+# The launcher supplies user mapping (per runtime), HOME, workdir and mounts.
+# This file must build unchanged on podman (buildah), docker and apple/container
+# (both BuildKit), on x86_64 and aarch64.
 ENTRYPOINT ["claude"]
